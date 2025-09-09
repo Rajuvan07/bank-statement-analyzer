@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+Bank Statement Hub CLI - Command Line Interface
+Usage: ./bsh parse <file_path> [options]
+"""
+
+import typer
+import sys
+import os
+from pathlib import Path
+from rich.console import Console
+from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TimeElapsedColumn
+from rich.table import Table
+from rich.panel import Panel
+from rich import print as rprint
+
+# Add the backend directory to Python path
+sys.path.append('/app/backend')
+
+from bank_statement_hub.core import BankStatementProcessor
+from bank_statement_hub.models import ProcessingResult
+
+app = typer.Typer(help="Bank Statement Hub - Advanced bank statement processing")
+console = Console()
+
+@app.command()
+def parse(
+    file_path: str = typer.Argument(..., help="Path to the bank statement PDF file"),
+    output_dir: str = typer.Option("./output", "-o", "--output", help="Output directory for results"),
+    formats: str = typer.Option("csv,excel,json", "-f", "--formats", help="Export formats (csv,excel,json)"),
+    verbose: bool = typer.Option(False, "-v", "--verbose", help="Verbose output")
+):
+    """Parse a bank statement PDF and extract transactions"""
+    
+    file_path = Path(file_path)
+    output_dir = Path(output_dir)
+    
+    # Validate input file
+    if not file_path.exists():
+        console.print(f"[red]❌ Error: File '{file_path}' not found[/red]")
+        raise typer.Exit(1)
+    
+    if not file_path.suffix.lower() == '.pdf':
+        console.print(f"[red]❌ Error: Only PDF files are supported[/red]")
+        raise typer.Exit(1)
+    
+    # Create output directory
+    output_dir.mkdir(exist_ok=True, parents=True)
+    
+    # Initialize processor
+    processor = BankStatementProcessor()
+    
+    # Display header
+    rprint(Panel.fit(
+        "[bold blue]🏦 Bank Statement Hub[/bold blue]\n"
+        "[dim]Advanced bank statement processing with AI-powered analysis[/dim]",
+        border_style="blue"
+    ))
+    
+    console.print(f"\n📄 Processing: [bold]{file_path.name}[/bold]")
+    console.print(f"📁 Output directory: [bold]{output_dir}[/bold]")
+    
+    # Process the file
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TimeElapsedColumn(),
+        console=console
+    ) as progress:
+        
+        task = progress.add_task("Processing bank statement...", total=None)
+        
+        # Process the file
+        result = processor.process_file(str(file_path))
+        
+        progress.update(task, completed=100, description="✅ Processing completed!")
+    
+    # Export results manually for CLI
+    if result.success and result.transactions:
+        requested_formats = [f.strip().lower() for f in formats.split(',')]
+        console.print(f"\n📤 Exporting results in {len(requested_formats)} format(s)...")
+        
+        for format_type in requested_formats:
+            if format_type in processor.exporters:
+                output_file = output_dir / f"bank_statement_processed.{format_type}"
+                processor.exporters[format_type].export(
+                    result.transactions, 
+                    result.account_info, 
+                    result.summary, 
+                    str(output_file)
+                )
+                console.print(f"  📊 {format_type.upper()}: [bold green]{output_file}[/bold green]")
+            else:
+                console.print(f"  [yellow]⚠️ Unsupported format: {format_type}[/yellow]")
+    
+    # Display results
+    if result.success:
+        console.print(f"\n[green]✅ Successfully processed {result.total_transactions} transactions![/green]")
+        
+        # Display summary
+        if result.summary:
+            summary_table = Table(title="Financial Summary", show_header=True, header_style="bold magenta")
+            summary_table.add_column("Metric", style="cyan")
+            summary_table.add_column("Value", style="green")
+            
+            summary = result.summary
+            summary_table.add_row("Total Credits", f"₹{summary.get('total_credits', 0):,.2f}")
+            summary_table.add_row("Total Debits", f"₹{summary.get('total_debits', 0):,.2f}")
+            summary_table.add_row("Net Amount", f"₹{summary.get('net_amount', 0):,.2f}")
+            summary_table.add_row("Transaction Count", str(summary.get('transaction_count', 0)))
+            
+            console.print("\n")
+            console.print(summary_table)
+        
+        # Display account info
+        if result.account_info:
+            console.print(f"\n[bold cyan]Account Information:[/bold cyan]")
+            for key, value in result.account_info.items():
+                console.print(f"  {key.replace('_', ' ').title()}: [bold]{value}[/bold]")
+        
+        # Export results
+        
+        # Show processing details if verbose
+        if verbose:
+            console.print(f"\n[dim]🔍 Bank Type: {result.bank_type}[/dim]")
+            console.print(f"[dim]⏱️ Processing Time: {result.processing_time:.2f}s[/dim]")
+            
+            if result.transactions:
+                console.print(f"\n[bold]Sample Transactions (first 5):[/bold]")
+                txn_table = Table(show_header=True, header_style="bold blue")
+                txn_table.add_column("Date", style="cyan")
+                txn_table.add_column("Description", style="white", max_width=40)
+                txn_table.add_column("Amount", style="green", justify="right")
+                txn_table.add_column("Type", style="magenta")
+                
+                for txn in result.transactions[:5]:
+                    amount_color = "green" if txn.amount >= 0 else "red"
+                    txn_table.add_row(
+                        str(txn.date),
+                        txn.description[:37] + "..." if len(txn.description) > 40 else txn.description,
+                        f"[{amount_color}]₹{abs(txn.amount):,.2f}[/{amount_color}]",
+                        txn.txn_type.value
+                    )
+                
+                console.print("\n")
+                console.print(txn_table)
+        
+        console.print(f"\n[bold green]🎉 Processing completed successfully![/bold green]")
+        console.print(f"[dim]Find your results in: {output_dir}[/dim]")
+        
+    else:
+        console.print(f"[red]❌ Processing failed: {result.error_message}[/red]")
+        raise typer.Exit(1)
+
+@app.command()
+def info():
+    """Display information about the Bank Statement Hub"""
+    
+    rprint(Panel.fit(
+        "[bold blue]🏦 Bank Statement Hub v1.0.0[/bold blue]\n\n"
+        "[bold]Supported Banks:[/bold]\n"
+        "• State Bank of India (SBI)\n"
+        "• HDFC Bank\n"
+        "• ICICI Bank\n"
+        "• Axis Bank\n"
+        "• Generic fallback for other banks\n\n"
+        "[bold]Features:[/bold]\n"
+        "• Auto bank detection with heuristics\n"
+        "• Transaction categorization\n"
+        "• Financial insights and summaries\n"
+        "• Multiple export formats (CSV, Excel, JSON)\n"
+        "• OCR fallback for scanned statements\n"
+        "• Extensible plugin architecture\n\n"
+        "[bold]Usage:[/bold]\n"
+        "[cyan]./bsh parse statement.pdf[/cyan] - Basic processing\n"
+        "[cyan]./bsh parse statement.pdf -o results/[/cyan] - Custom output dir\n"
+        "[cyan]./bsh parse statement.pdf -v[/cyan] - Verbose output\n",
+        border_style="blue",
+        title="Bank Statement Hub CLI"
+    ))
+
+if __name__ == "__main__":
+    app()
